@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { Activity, FileSearch, FolderOutput, Inbox, LogOut, NotebookPen, Scale, Stamp } from 'lucide-react';
+import { Activity, FileSearch, FolderOutput, Inbox, LogOut, NotebookPen, Scale, ScanSearch, Stamp } from 'lucide-react';
 import { api } from '../api';
 import type { Me } from '../App';
 import { href } from '../router';
@@ -10,6 +10,7 @@ const NAV: { tab: Tab; label: string; icon: ReactNode }[] = [
   { tab: 'brief', label: 'Brief', icon: <NotebookPen aria-hidden="true" /> },
   { tab: 'sources', label: 'Mailboxes', icon: <Inbox aria-hidden="true" /> },
   { tab: 'review', label: 'Review', icon: <FileSearch aria-hidden="true" /> },
+  { tab: 'search', label: 'Search', icon: <ScanSearch aria-hidden="true" /> },
   { tab: 'export', label: 'Handoff folder', icon: <FolderOutput aria-hidden="true" /> },
   { tab: 'production', label: 'Production', icon: <Stamp aria-hidden="true" /> },
   { tab: 'activity', label: 'Activity', icon: <Activity aria-hidden="true" /> },

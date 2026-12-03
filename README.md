@@ -27,6 +27,56 @@ verifies the volume independently. Every email shows its
 full date, exact time with time zone, and full addresses; a thread is one document, and a
 message found in two mailboxes appears once.
 
+### Review, search and redact
+
+- **Review** every document (a thread is one document) and mark it Produce, Needs
+  redaction, Privileged, Not relevant or Unsure.
+- **Redact by hand**: drag boxes over what must not be produced and give each a reason.
+  Redactions are burned in: the text under a box is gone from the produced file, not
+  hidden.
+- **Search** every email and attachment page by page: words, "exact phrases", `word*`,
+  `-exclusions` and `OR`, or by what the text looks like: money amounts, percentages,
+  card numbers (checksum-validated), bank routing numbers, IBANs, account numbers, Social
+  Security and tax ID numbers, phone numbers, email addresses and dates.
+- **Redact by search**: turn what a search found into boxes over exactly those words or
+  numbers, optionally leaving the last four digits of a number visible (as Fed. R. Civ.
+  P. 5.2 asks of filings). You preview every box before it is added, only documents you
+  marked for production are touched, and "Non-responsive" is not offered in bulk (many
+  courts refuse relevance redactions without an agreement or order). The activity log
+  records how many boxes a search placed, never the words it redacted.
+
+### Bring your own AI (optional, off by default)
+
+Connect Anthropic, OpenAI, or a model running on your own Mac through an OpenAI-compatible
+server (Ollama, LM Studio, vLLM). Each matter is turned on separately, at one of two
+levels, each behind a warning you must accept:
+
+1. **Questions only**: the AI turns your question into a search. No email is sent.
+2. **May read documents**: the text of documents you pick is sent, and the AI says
+   whether each bears on your question, with quotes, and what may need redaction.
+
+The app works out **where the model runs**, because that is what the law cares about, and
+shows the warning for that place:
+
+| Where | What it means for your documents |
+|---|---|
+| **This computer** (a server on `127.0.0.1`: Ollama, LM Studio, vLLM, llama.cpp) | Nothing leaves your Mac. No one outside receives the text, so this is like using any other software you run: it does not by itself disclose the material to a third party, and the risks of sending it to an outside provider (waiving attorney-client privilege or work-product protection, breaching a protective order or confidentiality agreement, transferring personal data to another company) do not arise from this step. |
+| **Another computer on your network** | Whoever runs that computer can read the text. If it is yours, or your firm's under the same confidentiality duties, that is much like your own file server; if someone else runs it, treat it as a third party. |
+| **An outside provider** (Anthropic, OpenAI, any internet address) | Sending privileged or confidential communications to a third party can waive privilege or work-product protection, breach a protective order or confidentiality agreement, and break data-protection laws. The provider's terms decide whether it keeps or trains on what you send. Ask your lawyer first. |
+
+"Local" is checked, not assumed: the app flags an Ollama hosted ("cloud") model, which runs
+on Ollama's servers even through `127.0.0.1`, and a local server that also answers on your
+network (set it to listen on `127.0.0.1` only). It cannot see whether a local server quietly
+forwards requests (a proxy such as LiteLLM), so you confirm that when you turn AI on. If you
+later switch to a provider farther away, each matter asks for your agreement again.
+
+Wherever the model runs, it can be wrong, its licence applies, and you stay responsible for
+the security of your Mac and the data on it. Privileged documents are never sent to any AI.
+This is not legal advice.
+
+The AI only suggests: every quote it gives is checked word for word against the
+document, and it never decides, redacts or produces anything.
+
 Exhibit Dock is a tool, not legal advice. Your lawyer decides what is produced.
 
 ## Install
@@ -87,7 +137,8 @@ try every step.
 - Gmail access is read-only; a grant without the read-only scope is refused.
 - The app does not encrypt its data folder itself: turn on FileVault, and see
   [SECURITY.md](SECURITY.md).
-- Nothing is sent anywhere except to Google, to read the mailbox you connect.
+- Nothing is sent anywhere except to Google, to read the mailbox you connect, and to the
+  AI provider you set up, only for matters where you turned it on.
 
 ## Build from source
 

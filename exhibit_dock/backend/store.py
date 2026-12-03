@@ -108,6 +108,11 @@ CREATE TABLE IF NOT EXISTS production (
   summary TEXT NOT NULL,
   UNIQUE (matter_id, volume)
 );
+CREATE TABLE IF NOT EXISTS ai_consent (
+  matter_id TEXT PRIMARY KEY,
+  level INTEGER NOT NULL,
+  acknowledged_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   matter_id TEXT NOT NULL,
@@ -139,6 +144,9 @@ _ADDED_COLUMNS = [
     ("collection_run", "failed", "INTEGER NOT NULL DEFAULT 0"),
     # Hash chain over the matter's audit entries (``audit_chain``): tamper-evident.
     ("audit", "chain", "TEXT NOT NULL DEFAULT ''"),
+    # Where the AI ran when consent was given (``ai_assist.PLACES``); a consent given
+    # before places were recorded was given under the outside-provider warning.
+    ("ai_consent", "place", "TEXT NOT NULL DEFAULT 'internet'"),
 ]
 
 
@@ -522,6 +530,35 @@ def set_redactions(matter_id: str, doc_id: str, boxes: list[dict]) -> None:
             "DO UPDATE SET boxes = excluded.boxes, updated_ms = excluded.updated_ms",
             (matter_id, doc_id, json.dumps(boxes), now_ms()),
         )
+
+
+# -- AI assistance consent (per matter) ------------------------------------------
+
+
+def ai_consent(matter_id: str) -> dict:
+    """``{level, acknowledged_ms, place}``: level 0 = off, 1 = questions only, 2 = may
+    read documents; ``place`` is where the AI ran when the person agreed."""
+    with _conn() as conn:
+        rows = _rows(
+            conn.execute(
+                "SELECT level, acknowledged_ms, place FROM ai_consent WHERE matter_id = ?",
+                (matter_id,),
+            )
+        )
+    return rows[0] if rows else {"level": 0, "acknowledged_ms": 0, "place": ""}
+
+
+def set_ai_consent(matter_id: str, level: int, place: str) -> dict:
+    stamp = now_ms()
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO ai_consent (matter_id, level, acknowledged_ms, place) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT (matter_id) DO UPDATE SET "
+            "level = excluded.level, acknowledged_ms = excluded.acknowledged_ms, "
+            "place = excluded.place",
+            (matter_id, level, stamp, place),
+        )
+    return {"level": level, "acknowledged_ms": stamp, "place": place}
 
 
 # -- productions ---------------------------------------------------------------

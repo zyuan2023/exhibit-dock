@@ -15,4 +15,6 @@ What the app does to protect your data:
   (`~/Library/Application Support/Exhibit Dock/`, readable only by your user account).
   Protect them with FileVault (System Settings > Privacy & Security), and keep that folder
   out of shared or synced locations.
-- Nothing is sent anywhere except to Google, to read the mailbox you connect.
+- Nothing is sent anywhere except to Google, to read the mailbox you connect, and, only
+  if you set one up and turn it on for a matter, to the AI provider you chose. Its API key
+  is kept in `ai_settings.json` in the data folder (mode 0600) and never shown again.

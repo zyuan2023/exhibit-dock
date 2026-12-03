@@ -25,6 +25,7 @@ from exhibit_dock.backend import demo_mailbox
 from exhibit_dock.backend import documents as documents_module
 from exhibit_dock.backend import door_auth
 from exhibit_dock.backend import export
+from exhibit_dock.backend import ai_assist
 from exhibit_dock.backend import audit_chain
 from exhibit_dock.backend import gmail_client
 from exhibit_dock.backend import imaging
@@ -32,6 +33,7 @@ from exhibit_dock.backend import production
 from exhibit_dock.backend import redaction
 from exhibit_dock.backend import render
 from exhibit_dock.backend import sealing
+from exhibit_dock.backend import search
 from exhibit_dock.backend import store
 from exhibit_dock.backend import synthetic_mailbox
 
@@ -54,9 +56,12 @@ class Deps:
         self,
         http: httpx.Client | None = None,
         mailbox_factory: MailboxFactory | None = None,
+        ai_provider: typing.Callable[[ai_assist.Settings], ai_assist.Provider]
+        | None = None,
     ) -> None:
         self.http = http or httpx.Client(timeout=30.0)
         self.mailbox_factory = mailbox_factory or self.default_mailbox
+        self.ai_provider = ai_provider or ai_assist.provider_for
         self.pending: dict[str, _Pending] = {}
         self.lock = threading.Lock()
 
@@ -197,6 +202,13 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
             "demo_custodians": list(demo_mailbox.DEMO_CUSTODIANS),
             "decisions": list(documents_module.DECISIONS),
             "redaction_reasons": list(redaction.REASONS),
+            "bulk_redaction_reasons": [
+                r for r in redaction.REASONS if r not in NO_BULK_REASONS
+            ],
+            "search_detectors": [
+                {"kind": d.kind, "label": d.label, "numeric": d.numeric}
+                for d in search.DETECTORS
+            ],
             "synthetic_custodians": list(synthetic_mailbox.CUSTODIANS),
             "synthetic_sizes": list(synthetic_mailbox.SIZES),
         }
@@ -593,6 +605,330 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
         )
         return {"boxes": [_box_view(b) for b in boxes]}
 
+    # -- search, and redaction by search ---------------------------------------
+
+    def _read(matter_id: str):  # noqa: ANN202
+        return lambda relative: collect.read_native(matter_id, relative)
+
+    @router.post("/matters/{matter_id}/search")
+    def run_search(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        matter, docs = _documents(matter_id, user)
+        alternatives, kinds = _search_terms(body)
+        wanted = body.get("decisions") or []
+        if not isinstance(wanted, list) or not set(wanted) <= set(
+            documents_module.DECISIONS
+        ):
+            raise fastapi.HTTPException(400, "Unknown decision in the filter.")
+        zone = _brief(matter).time_zone
+        boxes = store.redactions(matter_id)
+        found = []
+        searched = 0
+        for document in docs:
+            if wanted and document.decision not in wanted:
+                continue
+            searched += 1
+            texts = search.corpus(document, zone, _read(matter_id))
+            hits = search.match_document(texts, alternatives, kinds)
+            if hits:
+                found.append(
+                    {
+                        **_summary(document, zone, len(boxes.get(document.id, []))),
+                        "parts": [
+                            {"index": t.index, "filename": t.filename, "kind": t.kind}
+                            for t in texts
+                        ],
+                        "hits": [dataclasses.asdict(h) for h in hits],
+                    }
+                )
+        return {"searched": searched, "documents": found}
+
+    @router.post("/matters/{matter_id}/redactions/propose")
+    def propose_redactions(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        """Boxes a search would place, for a person to review; nothing is saved."""
+        matter, docs = _documents(matter_id, user)
+        alternatives, kinds = _search_terms(body)
+        reason = _bulk_reason(body)
+        keep = bool(body.get("keep_last_digits"))
+        only = set(body.get("documents") or [])
+        zone = _brief(matter).time_zone
+        out = []
+        total = 0
+        for document in docs:
+            if document.decision not in REDACTABLE or (
+                only and document.id not in only
+            ):
+                continue
+            texts = search.corpus(document, zone, _read(matter_id))
+            hits = search.match_document(texts, alternatives, kinds, limit=None)
+            if not hits:
+                continue
+            parts = production.family_parts(document, zone, _read(matter_id))
+            found = search.proposals({p.index: p.pdf for p in parts}, hits, keep)
+            if not found:
+                continue
+            total += len(found)
+            out.append(
+                {
+                    "id": document.id,
+                    "file_name": f"{document.file_stem}.pdf",
+                    "decision": document.decision,
+                    "boxes": [
+                        {**dataclasses.asdict(b), "reason": reason} for b in found
+                    ],
+                }
+            )
+        return {"reason": reason, "boxes": total, "documents": out}
+
+    @router.post("/matters/{matter_id}/redactions/apply")
+    def apply_redactions(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        """Add reviewed proposals to the documents' saved boxes."""
+        matter, docs = _documents(matter_id, user)
+        reason = _bulk_reason(body)
+        _, kinds = _search_terms(body)
+        terms = len(search.parse_query(str(body.get("query") or "")))
+        chosen = body.get("documents")
+        if not isinstance(chosen, list) or not chosen or len(chosen) > 5000:
+            raise fastapi.HTTPException(400, "Send the reviewed proposals as a list.")
+        by_id = {d.id: d for d in docs}
+        zone = _brief(matter).time_zone
+        saved = store.redactions(matter_id)
+        changed: list[tuple[documents_module.Document, list[dict]]] = []
+        added = 0
+        for item in chosen:
+            document = by_id.get(str((item or {}).get("id", "")))
+            if document is None:
+                raise fastapi.HTTPException(404, "A document is not in this matter.")
+            if document.decision not in REDACTABLE:
+                raise fastapi.HTTPException(
+                    409,
+                    f"{document.file_stem}.pdf is not marked Produce or Needs redaction.",
+                )
+            raw = item.get("boxes")
+            if not isinstance(raw, list) or len(raw) > 2000:
+                raise fastapi.HTTPException(
+                    400, "Send each document's boxes as a list."
+                )
+            parts = production.family_parts(document, zone, _read(matter_id))
+            existing = saved.get(document.id, [])
+            keys = {_box_key(b) for b in existing}
+            new = []
+            for box in raw:
+                checked = _valid_box({**box, "reason": reason}, parts)
+                if _box_key(checked) not in keys:
+                    keys.add(_box_key(checked))
+                    new.append(checked)
+            if new:
+                changed.append((document, existing + new))
+                added += len(new)
+        for document, boxes in changed:
+            store.set_redactions(matter_id, document.id, boxes)
+        # The audit trail ships with a production: it names what kind of search placed
+        # the boxes and how many, never the words or numbers that were redacted.
+        store.audit(
+            matter_id,
+            "redactions_applied_from_search",
+            {
+                "documents": len(changed),
+                "boxes": added,
+                "reason": reason,
+                "detectors": kinds,
+                "keyword_alternatives": terms,
+            },
+        )
+        return {"documents": len(changed), "boxes": added}
+
+    # -- bring-your-own AI (desktop mode only) ---------------------------------
+
+    def _local_only() -> None:
+        if config.shared_mode():
+            raise fastapi.HTTPException(
+                403, "AI assistance is available only in the desktop app."
+            )
+
+    @router.get("/ai/settings")
+    def get_ai_settings(user: User) -> dict:
+        settings = None if config.shared_mode() else ai_assist.load_settings()
+        return {
+            **ai_assist.public_view(settings),
+            **(ai_assist.probe(settings) if settings else {"notes": []}),
+            "available": not config.shared_mode(),
+            "providers": ai_assist.PROVIDERS,
+            "default_models": ai_assist.DEFAULT_MODELS,
+            "place_labels": ai_assist.PLACE_LABELS,
+            "warnings": {str(k): v for k, v in ai_assist.WARNINGS.items()},
+        }
+
+    @router.put("/ai/settings")
+    def put_ai_settings(
+        body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        _local_only()
+        current = ai_assist.load_settings()
+        provider = str(body.get("provider", "")).strip()
+        model = str(body.get("model", "")).strip()
+        base_url = str(body.get("base_url", "")).strip()
+        key = str(body.get("api_key", "")).strip()
+        if not key and current is not None and current.provider == provider:
+            key = current.api_key  # an empty field keeps the saved key
+        problem = ai_assist.check_settings(provider, model, key, base_url)
+        if problem:
+            raise fastapi.HTTPException(400, problem)
+        ai_assist.save_settings(ai_assist.Settings(provider, model, key, base_url))
+        return get_ai_settings(user)
+
+    @router.delete("/ai/settings")
+    def delete_ai_settings(user: User) -> dict:
+        _local_only()
+        ai_assist.clear_settings()
+        return get_ai_settings(user)
+
+    @router.get("/matters/{matter_id}/ai/consent")
+    def get_ai_consent(matter_id: str, user: User) -> dict:
+        _matter(matter_id, user)
+        return store.ai_consent(matter_id)
+
+    @router.put("/matters/{matter_id}/ai/consent")
+    def put_ai_consent(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        _local_only()
+        _matter(matter_id, user)
+        level = body.get("level")
+        if level not in (0, 1, 2):
+            raise fastapi.HTTPException(400, "Pick off, questions only, or documents.")
+        settings = ai_assist.load_settings()
+        if level and settings is None:
+            raise fastapi.HTTPException(409, "Set up an AI provider first.")
+        if level and body.get("acknowledged") is not True:
+            raise fastapi.HTTPException(
+                400, "Read and accept the warning before turning AI on."
+            )
+        # The warning accepted depends on where the model runs: record that place.
+        where = ai_assist.place(settings) if settings else ""
+        consent = store.set_ai_consent(matter_id, level, where)
+        store.audit(matter_id, "ai_consent_changed", {"level": level, "place": where})
+        return consent
+
+    def _ai(
+        matter_id: str, needed: int
+    ) -> tuple[ai_assist.Settings, ai_assist.Provider]:
+        _local_only()
+        if store.ai_consent(matter_id)["level"] < needed:
+            raise fastapi.HTTPException(
+                409,
+                "Turn on AI for this matter first"
+                + (", at the level that may read documents." if needed > 1 else "."),
+            )
+        settings = ai_assist.load_settings()
+        if settings is None:
+            raise fastapi.HTTPException(409, "Set up an AI provider first.")
+        where = ai_assist.place(settings)
+        agreed = store.ai_consent(matter_id)["place"] or ai_assist.INTERNET
+        if ai_assist.farther(where, agreed):
+            raise fastapi.HTTPException(
+                409,
+                f"The AI now runs {ai_assist.PLACE_LABELS[where]}, farther than when AI "
+                "was turned on for this matter: read the warning and turn it on again.",
+            )
+        try:
+            return settings, deps.ai_provider(settings)
+        except ai_assist.AIError as error:
+            raise fastapi.HTTPException(502, str(error)) from error
+
+    def _question(body: dict) -> str:
+        question = str(body.get("question") or "").strip()
+        if not question or len(question) > ai_assist.MAX_QUESTION:
+            raise fastapi.HTTPException(
+                400, f"Ask a question of up to {ai_assist.MAX_QUESTION} characters."
+            )
+        return question
+
+    @router.post("/matters/{matter_id}/ai/plan-search")
+    def ai_plan_search(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        _matter(matter_id, user)
+        question = _question(body)
+        settings, provider = _ai(matter_id, ai_assist.LEVEL_QUESTIONS)
+        try:
+            plan = ai_assist.plan_search(provider, question)
+        except ai_assist.AIError as error:
+            raise fastapi.HTTPException(502, str(error)) from error
+        # What was sent and to whom, never what it said.
+        store.audit(
+            matter_id,
+            "ai_request",
+            {
+                "task": "plan_search",
+                "place": ai_assist.place(settings),
+                "provider": settings.provider,
+                "model": settings.model,
+                "documents": 0,
+                "characters_sent": len(question),
+            },
+        )
+        return plan
+
+    @router.post("/matters/{matter_id}/ai/review")
+    def ai_review(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        matter, docs = _documents(matter_id, user)
+        question = _question(body)
+        wanted = body.get("documents")
+        if (
+            not isinstance(wanted, list)
+            or not wanted
+            or len(wanted) > ai_assist.MAX_DOCUMENTS
+        ):
+            raise fastapi.HTTPException(
+                400,
+                f"Pick 1 to {ai_assist.MAX_DOCUMENTS} documents for the AI to read.",
+            )
+        settings, provider = _ai(matter_id, ai_assist.LEVEL_DOCUMENTS)
+        by_id = {d.id: d for d in docs}
+        zone = _brief(matter).time_zone
+        texts = []
+        for doc_id in dict.fromkeys(str(w) for w in wanted):
+            document = by_id.get(doc_id)
+            if document is None:
+                raise fastapi.HTTPException(404, "A document is not in this matter.")
+            if document.decision == "privileged":
+                raise fastapi.HTTPException(
+                    409,
+                    f"{document.file_stem}.pdf is marked Privileged: it is never sent to an AI.",
+                )
+            texts.append(
+                ai_assist.document_text(
+                    document.id,
+                    f"{document.file_stem}.pdf",
+                    search.corpus(document, zone, _read(matter_id)),
+                )
+            )
+        try:
+            results = ai_assist.review_documents(provider, question, texts)
+        except ai_assist.AIError as error:
+            raise fastapi.HTTPException(502, str(error)) from error
+        store.audit(
+            matter_id,
+            "ai_request",
+            {
+                "task": "review_documents",
+                "place": ai_assist.place(settings),
+                "provider": settings.provider,
+                "model": settings.model,
+                "documents": len(texts),
+                "characters_sent": len(question) + sum(len(t.text) for t in texts),
+            },
+        )
+        return {"documents": results}
+
     # -- production ------------------------------------------------------------
 
     @router.get("/matters/{matter_id}/productions/next")
@@ -856,6 +1192,49 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
 
 
 _BOX_FIELDS = ("x0", "y0", "x1", "y1")
+# Only documents that will be produced take redactions (privileged ones are withheld whole).
+REDACTABLE = ("produce", "redact")
+# Reasons a search may not apply in bulk. Redacting for relevance ("non-responsive") inside
+# produced documents is disfavoured by many courts and usually needs the other side's
+# agreement or an order, so it is drawn by hand, box by box, never by keyword.
+NO_BULK_REASONS = ("Non-responsive",)
+
+
+def _box_key(box: dict) -> tuple:
+    return (box["part"], box["page"], *(round(float(box[k]), 1) for k in _BOX_FIELDS))
+
+
+def _search_terms(body: dict) -> tuple[tuple[search.Alternative, ...], list[str]]:
+    query = body.get("query") or ""
+    kinds = body.get("detectors") or []
+    if not isinstance(query, str) or not isinstance(kinds, list):
+        raise fastapi.HTTPException(400, "Send a query and a list of detectors.")
+    unknown = [k for k in kinds if k not in search.BY_KIND]
+    if unknown:
+        raise fastapi.HTTPException(400, f"Unknown detector: {unknown[0]}")
+    try:
+        alternatives = search.parse_query(query)
+    except search.QueryError as error:
+        raise fastapi.HTTPException(400, str(error)) from error
+    if not alternatives and not kinds:
+        raise fastapi.HTTPException(
+            400, "Type words to search for, or pick a detector."
+        )
+    return alternatives, list(dict.fromkeys(kinds))
+
+
+def _bulk_reason(body: dict) -> str:
+    reason = str(body.get("reason") or "").strip()
+    if reason in NO_BULK_REASONS:
+        raise fastapi.HTTPException(
+            400,
+            "Non-responsive redactions cannot be applied by search: courts often refuse "
+            "relevance redactions without an agreement or order. Draw them by hand if "
+            "counsel approves.",
+        )
+    if reason not in redaction.REASONS:
+        raise fastapi.HTTPException(400, "Pick a redaction reason from the list.")
+    return reason
 
 
 def _box_view(box: dict) -> dict:

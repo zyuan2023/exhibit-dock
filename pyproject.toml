@@ -16,7 +16,9 @@ dependencies = [
   "pillow==13.0.0",
   "pypdfium2==5.9.0",
   "python-multipart==0.0.30",
-  "tzdata==2024.1"
+  "tzdata==2024.1",
+  "openai==2.45.0",
+  "anthropic==2.10.0"
 ]
 
 [project.optional-dependencies]

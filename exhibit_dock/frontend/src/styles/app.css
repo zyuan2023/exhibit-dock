@@ -281,3 +281,43 @@ input[type="checkbox"], input[type="radio"] {
   .ed-redact { grid-template-columns: minmax(0, 1fr); }
   .ed-redact__pages { position: static; max-height: none; }
 }
+
+/* Search */
+.ed-results { margin: var(--t-space-3) 0 var(--t-space-4); padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--t-space-3); }
+.ed-results > li { display: flex; flex-direction: column; gap: var(--t-space-1); min-width: 0; }
+.ed-result-head { display: flex; align-items: center; justify-content: space-between; gap: var(--t-space-2); flex-wrap: wrap; font-weight: 600; }
+.ed-hits { margin: var(--t-space-2) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--t-space-2); }
+.ed-hits li { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ed-hit-where { font-size: var(--t-text-micro); letter-spacing: var(--t-tracking-kicker); text-transform: uppercase; color: var(--t-fg-3); }
+.ed-snippet { font-size: var(--t-text-secondary); color: var(--t-fg-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.ed-snippet mark { background: var(--t-warn-soft); color: var(--t-fg); padding: 0 1px; border-radius: 2px; }
+.ed-redact-form { display: flex; flex-direction: column; gap: var(--t-space-3); max-width: 520px; margin: var(--t-space-3) 0; }
+.ed-proposals { margin: var(--t-space-3) 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--t-space-2); }
+.ed-proposals li { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-bottom: var(--t-space-2); border-bottom: 1px solid var(--t-line); }
+.ed-covered { font-size: var(--t-text-secondary); color: var(--t-fg-3); overflow-wrap: anywhere; }
+.ed-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-2); padding: var(--t-space-3); background: var(--t-warn-soft); border-radius: var(--t-radius-control); }
+.ed-confirm p { flex-basis: 100%; margin: 0; }
+.ed-ok-note { color: var(--t-good-ink); background: var(--t-good-soft); padding: var(--t-space-2) var(--t-space-3); border-radius: var(--t-radius-control); }
+
+/* Ask AI */
+.ed-ai { display: flex; flex-direction: column; gap: var(--t-space-4); }
+.ed-ai-block { display: flex; flex-direction: column; gap: var(--t-space-2); padding-top: var(--t-space-3); border-top: 1px solid var(--t-line); }
+.ed-ai-block h3 { font-size: var(--t-text-subheading); }
+.ed-ai-levels { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: var(--t-space-2); }
+.ed-ai-warning { display: flex; gap: var(--t-space-2); padding: var(--t-space-3); color: var(--t-warn-ink); background: var(--t-warn-soft); border-radius: var(--t-radius-control); }
+.ed-ai-warning svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.ed-ai-warning p { margin: 0 0 var(--t-space-2); color: var(--t-fg); }
+.ed-ai-provider { display: flex; align-items: center; gap: var(--t-space-2); margin: 0; font-weight: 600; }
+.ed-ai-provider svg { width: 16px; height: 16px; }
+.ed-ai-reviews { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--t-space-3); }
+.ed-ai-reviews li { display: flex; flex-direction: column; gap: var(--t-space-1); padding-bottom: var(--t-space-3); border-bottom: 1px solid var(--t-line); }
+.ed-ai-reviews p { margin: 0; }
+.ed-ai-reviews blockquote { margin: 0; padding-left: var(--t-space-3); border-left: 3px solid var(--t-line-strong); color: var(--t-fg-2); white-space: pre-wrap; }
+.ed-ai-phrases { display: flex; align-items: center; gap: var(--t-space-2); flex-wrap: wrap; }
+.ed-ai-change summary { cursor: pointer; color: var(--t-fg-2); }
+.ed-ai-place { margin: 0; padding: var(--t-space-2) var(--t-space-3); border-radius: var(--t-radius-control); font-size: var(--t-text-secondary); }
+.ed-ai-place--this_computer { color: var(--t-good-ink); background: var(--t-good-soft); }
+.ed-ai-place--local_network { color: var(--t-warn-ink); background: var(--t-warn-soft); }
+.ed-ai-place--internet { color: var(--t-crit-ink); background: var(--t-crit-soft); }
+.ed-ai-notes { margin: 0; padding-left: var(--t-space-4); color: var(--t-warn-ink); font-size: var(--t-text-secondary); }
+.ed-ai-stale { margin: 0; color: var(--t-crit-ink); }

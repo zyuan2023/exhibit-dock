@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
 /** `redact` is the redaction editor for one document (`?doc=`); it has no rail entry of its own. */
-export type Tab = 'brief' | 'sources' | 'review' | 'export' | 'production' | 'activity' | 'redact';
-export const TABS: Tab[] = ['brief', 'sources', 'review', 'export', 'production', 'activity', 'redact'];
+export type Tab = 'brief' | 'sources' | 'review' | 'search' | 'export' | 'production' | 'activity' | 'redact';
+export const TABS: Tab[] = ['brief', 'sources', 'review', 'search', 'export', 'production', 'activity', 'redact'];
 
 export type Route = { page: 'matters' } | { page: 'signin'; reason: string } | { page: 'matter'; matterId: string; tab: Tab; query: URLSearchParams };
 

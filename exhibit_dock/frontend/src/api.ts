@@ -41,6 +41,16 @@ export interface AppConfig {
   /** Generated test mailboxes of invented people, and their sizes. */
   synthetic_custodians?: string[];
   synthetic_sizes?: string[];
+  /** Reasons a search may apply in bulk (never "Non-responsive"). */
+  bulk_redaction_reasons?: string[];
+  /** What smart search can find; numeric ones may keep their last four digits. */
+  search_detectors?: SearchDetector[];
+}
+
+export interface SearchDetector {
+  kind: string;
+  label: string;
+  numeric: boolean;
 }
 
 export interface Account {
@@ -182,6 +192,88 @@ export interface RedactionBox {
   reason: string;
 }
 
+export interface SearchHit {
+  part: number;
+  page: number;
+  kind: string;
+  label: string;
+  text: string;
+  before: string;
+  after: string;
+}
+
+export interface SearchDoc extends DocSummary {
+  parts: { index: number; filename: string; kind: 'email' | 'attachment' }[];
+  hits: SearchHit[];
+}
+
+export interface SearchRequest {
+  query: string;
+  detectors: string[];
+  decisions?: Decision[];
+}
+
+export interface ProposedBox extends RedactionBox {
+  kind: string;
+  text: string;
+}
+
+export interface ProposedDoc {
+  id: string;
+  file_name: string;
+  decision: Decision;
+  boxes: ProposedBox[];
+}
+
+export interface AISettings {
+  configured: boolean;
+  available: boolean;
+  provider?: string;
+  model?: string;
+  base_url?: string;
+  /** The saved key's last characters; the key itself never comes back. */
+  key_hint?: string;
+  /** The model runs on this computer. */
+  local?: boolean;
+  /** Where the documents go: on this computer, on the network, or over the internet. */
+  place?: AIPlace;
+  place_label?: string;
+  /** What a check of a self-hosted server found (not answering, also on the network, a hosted model). */
+  notes: string[];
+  providers: Record<string, string>;
+  default_models: Record<string, string>;
+  place_labels: Record<AIPlace, string>;
+  /** The warning to accept for each level ("1" questions, "2" documents), by place. */
+  warnings: Record<string, Record<AIPlace, string>>;
+}
+
+export type AIPlace = 'this_computer' | 'local_network' | 'internet';
+export const AI_PLACES: AIPlace[] = ['this_computer', 'local_network', 'internet'];
+
+export interface AIConsent {
+  level: 0 | 1 | 2;
+  acknowledged_ms: number;
+  /** Where the AI ran when the person agreed ('' before any consent). */
+  place: AIPlace | '';
+}
+
+export interface AIPlan {
+  query: string;
+  detectors: string[];
+  explanation: string;
+  dropped: string[];
+}
+
+export interface AIReview {
+  id: string;
+  assessment: 'relevant' | 'not_relevant' | 'unsure';
+  reason: string;
+  quotes: string[];
+  redaction_phrases: string[];
+  unverified: number;
+  truncated: boolean;
+}
+
 export interface ProductionSettings {
   prefix: string;
   start: number;
@@ -293,4 +385,18 @@ export const api = {
   productions: (id: string) => call<ProductionRow[]>('GET', `${m(id)}/productions`),
   buildProduction: (id: string, settings: ProductionSettings) => call<ProductionRow>('POST', `${m(id)}/productions`, settings),
   productionDownloadUrl: (id: string, productionId: string) => `${m(id)}/productions/${productionId}/download`,
+  aiSettings: () => call<AISettings>('GET', '/api/ai/settings'),
+  saveAiSettings: (settings: { provider: string; model: string; base_url: string; api_key: string }) =>
+    call<AISettings>('PUT', '/api/ai/settings', settings),
+  clearAiSettings: () => call<AISettings>('DELETE', '/api/ai/settings'),
+  aiConsent: (id: string) => call<AIConsent>('GET', `${m(id)}/ai/consent`),
+  setAiConsent: (id: string, level: number, acknowledged: boolean) => call<AIConsent>('PUT', `${m(id)}/ai/consent`, { level, acknowledged }),
+  aiPlanSearch: (id: string, question: string) => call<AIPlan>('POST', `${m(id)}/ai/plan-search`, { question }),
+  aiReview: (id: string, question: string, documents: string[]) =>
+    call<{ documents: AIReview[] }>('POST', `${m(id)}/ai/review`, { question, documents }),
+  search: (id: string, request: SearchRequest) => call<{ searched: number; documents: SearchDoc[] }>('POST', `${m(id)}/search`, request),
+  proposeRedactions: (id: string, request: SearchRequest & { reason: string; keep_last_digits: boolean }) =>
+    call<{ reason: string; boxes: number; documents: ProposedDoc[] }>('POST', `${m(id)}/redactions/propose`, request),
+  applyRedactions: (id: string, request: SearchRequest & { reason: string; documents: { id: string; boxes: RedactionBox[] }[] }) =>
+    call<{ documents: number; boxes: number }>('POST', `${m(id)}/redactions/apply`, request),
 };

@@ -123,6 +123,26 @@ def page_png(pdf: bytes, page: int, dpi: int = 110) -> bytes:
     return buffer.getvalue()
 
 
+def _char(textpage, index: int, left: float, bottom: float, code: int) -> Char:  # noqa: ANN001
+    """The character at ``index`` in MediaBox-relative points (pdfium lock held)."""
+    x, y = ctypes.c_double(), ctypes.c_double()
+    l, b, r, t = textpage.get_charbox(index)
+    loose_l, _lb, loose_r, _lt = textpage.get_charbox(index, loose=True)
+    if not pdfium_c.FPDFText_GetCharOrigin(textpage, index, x, y):
+        x.value, y.value = l, b
+    return Char(
+        text=chr(code),
+        x0=l - left,
+        y0=b - bottom,
+        x1=r - left,
+        y1=t - bottom,
+        origin_x=x.value - left,
+        origin_y=y.value - bottom,
+        size=float(pdfium_c.FPDFText_GetFontSize(textpage, index)) or 10.0,
+        advance=max(loose_r - loose_l, 0.0),
+    )
+
+
 def chars(page: pypdfium2.PdfPage) -> list[Char]:
     """Every real character on the page (caller holds the pdfium lock).
 
@@ -133,33 +153,43 @@ def chars(page: pypdfium2.PdfPage) -> list[Char]:
     textpage = page.get_textpage()
     found: list[Char] = []
     try:
-        x, y = ctypes.c_double(), ctypes.c_double()
         for index in range(textpage.count_chars()):
             if pdfium_c.FPDFText_IsGenerated(textpage, index) == 1:
                 continue
             code = pdfium_c.FPDFText_GetUnicode(textpage, index)
             if code in (0, 0xFFFE, 0xFFFF) or chr(code) in "\r\n":
                 continue
-            l, b, r, t = textpage.get_charbox(index)
-            loose_l, _lb, loose_r, _lt = textpage.get_charbox(index, loose=True)
-            if not pdfium_c.FPDFText_GetCharOrigin(textpage, index, x, y):
-                x.value, y.value = l, b
-            found.append(
-                Char(
-                    text=chr(code),
-                    x0=l - left,
-                    y0=b - bottom,
-                    x1=r - left,
-                    y1=t - bottom,
-                    origin_x=x.value - left,
-                    origin_y=y.value - bottom,
-                    size=float(pdfium_c.FPDFText_GetFontSize(textpage, index)) or 10.0,
-                    advance=max(loose_r - loose_l, 0.0),
-                )
-            )
+            found.append(_char(textpage, index, left, bottom, code))
     finally:
         textpage.close()
     return found
+
+
+def text_map(page: pypdfium2.PdfPage) -> tuple[str, list[Char | None]]:
+    """The page's text as pdfium reads it, and the character behind each position.
+
+    Spaces and line breaks pdfium infers from the layout map to None; ``\\r\\n``
+    becomes one ``\\n``. The text is what a reader copying from the page gets, so a
+    search over it matches what the other side will search (caller holds the lock).
+    """
+    left, bottom, _right, _top = page.get_mediabox()
+    textpage = page.get_textpage()
+    text: list[str] = []
+    under: list[Char | None] = []
+    try:
+        for index in range(textpage.count_chars()):
+            code = pdfium_c.FPDFText_GetUnicode(textpage, index)
+            if code in (0, 0xFFFE, 0xFFFF) or chr(code) == "\r":
+                continue
+            if chr(code) == "\n" or pdfium_c.FPDFText_IsGenerated(textpage, index) == 1:
+                text.append(chr(code))
+                under.append(None)
+                continue
+            text.append(chr(code))
+            under.append(_char(textpage, index, left, bottom, code))
+    finally:
+        textpage.close()
+    return "".join(text), under
 
 
 def lines(found: list[Char]) -> list[list[Char]]:

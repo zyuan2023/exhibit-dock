@@ -12,6 +12,7 @@ import { ExportScreen } from './Export';
 import { ProductionScreen } from './Production';
 import { RedactScreen } from './Redact';
 import { Review } from './Review';
+import { SearchScreen } from './Search';
 import { Sources } from './Sources';
 
 type MatterRoute = Extract<Route, { page: 'matter' }>;
@@ -54,6 +55,8 @@ export function MatterWorkspace({
     body = <Sources matter={matter} config={config} configError={configError} connect={route.query.get('connect')} />;
   } else if (route.tab === 'review') {
     body = <Review matter={matter} />;
+  } else if (route.tab === 'search') {
+    body = <SearchScreen matter={matter} config={config} />;
   } else if (route.tab === 'export') {
     body = <ExportScreen matter={matter} />;
   } else if (route.tab === 'production') {
