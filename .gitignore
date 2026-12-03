@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+.data/
+build/
+dist/
+*.spec
+exhibit_dock/frontend/node_modules/
+exhibit_dock/frontend/dist/
+.DS_Store

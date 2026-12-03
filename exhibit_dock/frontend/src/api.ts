@@ -1,0 +1,222 @@
+/** The backend API. Every write carries the tool's header (the server refuses writes without it). */
+
+export type Decision = 'unreviewed' | 'produce' | 'privileged' | 'redact' | 'not_relevant' | 'unsure';
+
+export interface Issue {
+  name: string;
+  terms: string[];
+}
+
+export interface Brief {
+  time_zone: string;
+  date_from: string;
+  date_to: string;
+  people: string[];
+  domains: string[];
+  keywords: string[];
+  issues: Issue[];
+  privileged_domains: string[];
+  privileged_words: string[];
+  sensitive_words: string[];
+  extra_query: string;
+  aliases: Record<string, string>;
+}
+
+export interface Matter {
+  id: string;
+  name: string;
+  brief: Brief;
+  created_ms: number;
+  queries?: string[];
+}
+
+export interface AppConfig {
+  google_ready: boolean;
+  shared: boolean;
+  redirect_uri: string;
+  demo_custodians: string[];
+  decisions: Decision[];
+}
+
+export interface Account {
+  id: string;
+  custodian: string;
+  address: string;
+  kind: 'gmail' | 'demo';
+  connected: boolean;
+  connected_ms: number;
+}
+
+export interface Run {
+  id: string;
+  custodian: string;
+  address: string;
+  query: string;
+  started_ms: number;
+  finished_ms: number | null;
+  found: number;
+  added: number;
+  error: string;
+  /** Messages this run could not fetch or read; the next collect tries them again. */
+  failed?: number;
+  failures?: { gmail_id: string; error: string }[];
+}
+
+export interface CollectResult {
+  added: number;
+  failed?: number;
+  queries: { query: string; found: number; added: number; failed?: number }[];
+}
+
+export interface DocSummary {
+  id: string;
+  file_name: string;
+  subject: string;
+  sender: string;
+  first_at: string;
+  first_ms: number;
+  last_ms: number;
+  messages: number;
+  attachments: number;
+  custodians: string[];
+  decision: Decision;
+  title: string;
+  note: string;
+  hint_kinds: string[];
+  issues: string[];
+  date_drift: boolean;
+  type: string;
+}
+
+export interface Hint {
+  kind: 'relevant' | 'privileged' | 'sensitive' | 'issue';
+  label: string;
+  quote: string;
+  message_index: number;
+}
+
+export interface MessageView {
+  from: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  date_header: string;
+  received: string;
+  message_id: string;
+  custodians: string[];
+  body: string;
+  was_html: boolean;
+  date_drift: boolean;
+  sha256: string;
+  attachments: { filename: string; type: string; size: number; sha256: string }[];
+}
+
+export interface DocDetail extends DocSummary {
+  items: MessageView[];
+  hints: Hint[];
+}
+
+export interface CheckResult {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ExportFile {
+  name: string;
+  folder: string;
+  date: string;
+  type: string;
+  flag: string;
+  pages: number;
+}
+
+export interface ExportRow {
+  id: string;
+  built_ms: number;
+  folder: string;
+  summary: {
+    folder: string;
+    privileged_folder?: string;
+    documents: number;
+    privileged: number;
+    redaction: number;
+    files: ExportFile[];
+    checks: CheckResult[];
+  };
+}
+
+export interface AuditRow {
+  seq: number;
+  at_ms: number;
+  action: string;
+  detail: Record<string, unknown>;
+}
+
+export class ApiError extends Error {}
+
+/** The caller is not signed in (shared mode): the app shows the sign-in screen. */
+export class SignInNeeded extends ApiError {}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET') headers['X-Exhibit-Dock'] = '1';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('exhibit-dock:signin'));
+    throw new SignInNeeded('Sign in to continue.');
+  }
+  if (!response.ok) {
+    let detail = `The request failed (${response.status}).`;
+    try {
+      const parsed = await response.json();
+      if (typeof parsed.detail === 'string') detail = parsed.detail;
+    } catch {
+      /* keep the generic message */
+    }
+    throw new ApiError(detail);
+  }
+  return (await response.json()) as T;
+}
+
+/** Where Google's sign-in lives. The app navigates to a server-given address only when it is exactly this origin. */
+export const GOOGLE_SIGN_IN_ORIGIN = 'https://accounts.google.com';
+
+export function isGoogleSignInUrl(url: string): boolean {
+  try {
+    return new URL(url).origin === GOOGLE_SIGN_IN_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+const m = (id: string) => `/api/matters/${encodeURIComponent(id)}`;
+
+export const api = {
+  config: () => call<AppConfig>('GET', '/api/config'),
+  whoami: () => call<{ email: string; shared: boolean }>('GET', '/api/whoami'),
+  logout: () => call<{ next: string }>('POST', '/api/auth/logout'),
+  matters: () => call<Matter[]>('GET', '/api/matters'),
+  createMatter: (name: string, brief: Partial<Brief>) => call<Matter>('POST', '/api/matters', { name, brief }),
+  matter: (id: string) => call<Matter>('GET', m(id)),
+  saveMatter: (id: string, name: string, brief: Brief) => call<Matter>('PUT', m(id), { name, brief }),
+  accounts: (id: string) => call<Account[]>('GET', `${m(id)}/accounts`),
+  addDemo: (id: string, mailbox: string, custodian: string) =>
+    call<Account>('POST', `${m(id)}/accounts/demo`, { mailbox, custodian }),
+  startGoogle: (id: string, custodian: string) => call<{ url: string }>('POST', `${m(id)}/accounts/google`, { custodian }),
+  disconnect: (id: string, accountId: string) => call<{ ok: boolean; revoked?: boolean }>('DELETE', `${m(id)}/accounts/${accountId}`),
+  collect: (id: string, accountId: string) => call<CollectResult>('POST', `${m(id)}/accounts/${accountId}/collect`),
+  runs: (id: string) => call<Run[]>('GET', `${m(id)}/runs`),
+  documents: (id: string) => call<DocSummary[]>('GET', `${m(id)}/documents`),
+  document: (id: string, docId: string) => call<DocDetail>('GET', `${m(id)}/documents/${docId}`),
+  decide: (id: string, docId: string, decision: Decision, title: string, note: string) =>
+    call<DocDetail>('PUT', `${m(id)}/documents/${docId}/decision`, { decision, title, note }),
+  previewUrl: (id: string, docId: string) => `${m(id)}/documents/${docId}/preview.pdf`,
+  exports: (id: string) => call<ExportRow[]>('GET', `${m(id)}/exports`),
+  buildExport: (id: string) => call<ExportRow>('POST', `${m(id)}/exports`),
+  downloadUrl: (id: string, exportId: string) => `${m(id)}/exports/${exportId}/download`,
+  privilegedUrl: (id: string, exportId: string) => `${m(id)}/exports/${exportId}/download?part=privileged`,
+  activity: (id: string) => call<AuditRow[]>('GET', `${m(id)}/activity`),
+};
