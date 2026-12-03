@@ -36,13 +36,18 @@ export interface AppConfig {
   redirect_uri: string;
   demo_custodians: string[];
   decisions: Decision[];
+  /** Reasons a reviewer can give a redaction box. */
+  redaction_reasons?: string[];
+  /** Generated test mailboxes of invented people, and their sizes. */
+  synthetic_custodians?: string[];
+  synthetic_sizes?: string[];
 }
 
 export interface Account {
   id: string;
   custodian: string;
   address: string;
-  kind: 'gmail' | 'demo';
+  kind: 'gmail' | 'demo' | 'synthetic';
   connected: boolean;
   connected_ms: number;
 }
@@ -80,6 +85,10 @@ export interface DocSummary {
   attachments: number;
   custodians: string[];
   decision: Decision;
+  /** Messages that arrived after the decision was made (the decision is reopened). */
+  new_since_decision?: number;
+  /** How many redaction boxes are drawn on this document. */
+  redactions?: number;
   title: string;
   note: string;
   hint_kinds: string[];
@@ -154,6 +163,59 @@ export interface AuditRow {
   detail: Record<string, unknown>;
 }
 
+/** One part of a document family: the email thread (index 0) or an attachment. Page sizes are PDF points. */
+export interface DocPart {
+  index: number;
+  kind: 'email' | 'attachment';
+  filename: string;
+  pages: { width: number; height: number }[];
+}
+
+/** A redaction box in PDF points, origin at the bottom-left of the page. */
+export interface RedactionBox {
+  part: number;
+  page: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  reason: string;
+}
+
+export interface ProductionSettings {
+  prefix: string;
+  start: number;
+  padding: number;
+  volume: string;
+  designation: string;
+}
+
+export interface ProductionRow {
+  id: string;
+  volume: string;
+  prefix: string;
+  begin_bates: string;
+  end_bates: string;
+  built_ms: number;
+  summary: {
+    documents: number;
+    parts?: number;
+    pages: number;
+    redacted_pages: number;
+    natives: number;
+    families: number;
+    designation?: string;
+    checks: CheckResult[];
+    manifest_sha256: string;
+  };
+}
+
+export interface AuditVerify {
+  ok: boolean;
+  entries: number;
+  first_bad_seq: number | null;
+}
+
 export class ApiError extends Error {}
 
 /** The caller is not signed in (shared mode): the app shows the sign-in screen. */
@@ -219,4 +281,16 @@ export const api = {
   downloadUrl: (id: string, exportId: string) => `${m(id)}/exports/${exportId}/download`,
   privilegedUrl: (id: string, exportId: string) => `${m(id)}/exports/${exportId}/download?part=privileged`,
   activity: (id: string) => call<AuditRow[]>('GET', `${m(id)}/activity`),
+  verifyAudit: (id: string) => call<AuditVerify>('GET', `${m(id)}/audit/verify`),
+  addSynthetic: (id: string, custodian: string, seed: number, size: string) =>
+    call<Account>('POST', `${m(id)}/accounts/synthetic`, { custodian, seed, size }),
+  parts: (id: string, docId: string) => call<DocPart[]>('GET', `${m(id)}/documents/${docId}/parts`),
+  pageImageUrl: (id: string, docId: string, part: number, page: number) => `${m(id)}/documents/${docId}/parts/${part}/pages/${page}.png`,
+  redactions: (id: string, docId: string) => call<{ boxes: RedactionBox[] }>('GET', `${m(id)}/documents/${docId}/redactions`),
+  saveRedactions: (id: string, docId: string, boxes: RedactionBox[]) =>
+    call<{ boxes: RedactionBox[] }>('PUT', `${m(id)}/documents/${docId}/redactions`, { boxes }),
+  nextProduction: (id: string) => call<ProductionSettings>('GET', `${m(id)}/productions/next`),
+  productions: (id: string) => call<ProductionRow[]>('GET', `${m(id)}/productions`),
+  buildProduction: (id: string, settings: ProductionSettings) => call<ProductionRow>('POST', `${m(id)}/productions`, settings),
+  productionDownloadUrl: (id: string, productionId: string) => `${m(id)}/productions/${productionId}/download`,
 };

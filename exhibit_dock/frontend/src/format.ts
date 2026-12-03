@@ -44,6 +44,11 @@ const ACTIONS: Record<string, string> = {
   decision: 'Review decision',
   export_built: 'Handoff folder built',
   export_downloaded: 'Handoff folder downloaded',
+  redactions_saved: 'Redactions saved',
+  production_requested: 'Production requested',
+  production_built: 'Production volume built',
+  production_refused: 'Production refused',
+  production_downloaded: 'Production downloaded',
 };
 
 export function actionLabel(action: string): string {
@@ -51,4 +56,9 @@ export function actionLabel(action: string): string {
 }
 
 /** A count with its noun: `1 message`, `2 messages`. */
-export const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, noun: string) => {
+  if (n === 1) return `${n} ${noun}`;
+  if (/[^aeiou]y$/.test(noun)) return `${n} ${noun.slice(0, -1)}ies`;
+  if (/(x|s|ch|sh)$/.test(noun)) return `${n} ${noun}es`;
+  return `${n} ${noun}s`;
+};

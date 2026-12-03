@@ -13,6 +13,7 @@ import time
 import typing
 import uuid
 
+from exhibit_dock.backend import audit_chain
 from exhibit_dock.backend import config
 
 _SCHEMA = """
@@ -89,6 +90,24 @@ CREATE TABLE IF NOT EXISTS export (
   folder TEXT NOT NULL,
   summary TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS redaction (
+  matter_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  boxes TEXT NOT NULL,
+  updated_ms INTEGER NOT NULL,
+  PRIMARY KEY (matter_id, doc_id)
+);
+CREATE TABLE IF NOT EXISTS production (
+  id TEXT PRIMARY KEY,
+  matter_id TEXT NOT NULL,
+  volume TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  begin_number INTEGER NOT NULL,
+  end_number INTEGER NOT NULL,
+  built_ms INTEGER NOT NULL,
+  summary TEXT NOT NULL,
+  UNIQUE (matter_id, volume)
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   matter_id TEXT NOT NULL,
@@ -118,6 +137,8 @@ _ADDED_COLUMNS = [
     ("matter", "sealed_key", "TEXT NOT NULL DEFAULT ''"),
     # Messages a run could not fetch or read (details in collection_failure).
     ("collection_run", "failed", "INTEGER NOT NULL DEFAULT 0"),
+    # Hash chain over the matter's audit entries (``audit_chain``): tamper-evident.
+    ("audit", "chain", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -126,6 +147,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
         present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if column not in present:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    # Entries written before the chain existed are chained once, in order.
+    unchained = conn.execute(
+        "SELECT DISTINCT matter_id FROM audit WHERE chain = ''"
+    ).fetchall()
+    for (matter_id,) in unchained:
+        previous = ""
+        for row in conn.execute(
+            "SELECT seq, matter_id, at_ms, action, detail, chain FROM audit "
+            "WHERE matter_id = ? ORDER BY seq",
+            (matter_id,),
+        ).fetchall():
+            link = row[5] or audit_chain.link(
+                previous, row[1], row[2], row[3], json.loads(row[4])
+            )
+            if not row[5]:
+                conn.execute("UPDATE audit SET chain = ? WHERE seq = ?", (link, row[0]))
+            previous = link
 
 
 @contextlib.contextmanager
@@ -463,15 +501,98 @@ def get_export(matter_id: str, export_id: str) -> dict | None:
     return {**rows[0], "summary": json.loads(rows[0]["summary"])} if rows else None
 
 
-# -- audit (append-only) -----------------------------------------------------
+# -- redactions ----------------------------------------------------------------
+
+
+def redactions(matter_id: str) -> dict[str, list[dict]]:
+    """Redaction boxes per review document id."""
+    with _conn() as conn:
+        rows = _rows(
+            conn.execute(
+                "SELECT doc_id, boxes FROM redaction WHERE matter_id = ?", (matter_id,)
+            )
+        )
+    return {row["doc_id"]: json.loads(row["boxes"]) for row in rows}
+
+
+def set_redactions(matter_id: str, doc_id: str, boxes: list[dict]) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO redaction VALUES (?, ?, ?, ?) ON CONFLICT (matter_id, doc_id) "
+            "DO UPDATE SET boxes = excluded.boxes, updated_ms = excluded.updated_ms",
+            (matter_id, doc_id, json.dumps(boxes), now_ms()),
+        )
+
+
+# -- productions ---------------------------------------------------------------
+
+
+def add_production(
+    matter_id: str, volume: str, prefix: str, begin: int, end: int, summary: dict
+) -> dict:
+    """Record a volume. The UNIQUE volume and the range check in ``production`` keep
+    Bates numbers from ever being reused within a matter."""
+    row = {
+        "id": new_id(),
+        "matter_id": matter_id,
+        "volume": volume,
+        "prefix": prefix,
+        "begin_number": begin,
+        "end_number": end,
+        "built_ms": now_ms(),
+    }
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO production VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (*row.values(), json.dumps(summary)),
+        )
+    return {**row, "summary": summary}
+
+
+def list_productions(matter_id: str) -> list[dict]:
+    with _conn() as conn:
+        rows = _rows(
+            conn.execute(
+                "SELECT * FROM production WHERE matter_id = ? ORDER BY begin_number",
+                (matter_id,),
+            )
+        )
+    return [{**row, "summary": json.loads(row["summary"])} for row in rows]
+
+
+def get_production(matter_id: str, production_id: str) -> dict | None:
+    return next(
+        (p for p in list_productions(matter_id) if p["id"] == production_id), None
+    )
+
+
+# -- audit (append-only, hash-chained) ------------------------------------------
 
 
 def audit(matter_id: str, action: str, detail: dict) -> None:
+    detail = json.loads(json.dumps(detail))  # what is stored is what is chained
     with _conn() as conn:
+        last = conn.execute(
+            "SELECT chain FROM audit WHERE matter_id = ? ORDER BY seq DESC LIMIT 1",
+            (matter_id,),
+        ).fetchone()
+        at = now_ms()
+        link = audit_chain.link(last[0] if last else "", matter_id, at, action, detail)
         conn.execute(
-            "INSERT INTO audit (matter_id, at_ms, action, detail) VALUES (?, ?, ?, ?)",
-            (matter_id, now_ms(), action, json.dumps(detail)),
+            "INSERT INTO audit (matter_id, at_ms, action, detail, chain) VALUES (?, ?, ?, ?, ?)",
+            (matter_id, at, action, json.dumps(detail), link),
         )
+
+
+def audit_trail(matter_id: str) -> list[dict]:
+    """Every entry of the matter, oldest first (for productions and verification)."""
+    with _conn() as conn:
+        rows = _rows(
+            conn.execute(
+                "SELECT * FROM audit WHERE matter_id = ? ORDER BY seq", (matter_id,)
+            )
+        )
+    return [{**row, "detail": json.loads(row["detail"])} for row in rows]
 
 
 def audit_log(matter_id: str, limit: int = 200) -> list[dict]:

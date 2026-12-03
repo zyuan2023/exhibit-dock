@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
-export type Tab = 'brief' | 'sources' | 'review' | 'export' | 'activity';
-export const TABS: Tab[] = ['brief', 'sources', 'review', 'export', 'activity'];
+/** `redact` is the redaction editor for one document (`?doc=`); it has no rail entry of its own. */
+export type Tab = 'brief' | 'sources' | 'review' | 'export' | 'production' | 'activity' | 'redact';
+export const TABS: Tab[] = ['brief', 'sources', 'review', 'export', 'production', 'activity', 'redact'];
 
 export type Route = { page: 'matters' } | { page: 'signin'; reason: string } | { page: 'matter'; matterId: string; tab: Tab; query: URLSearchParams };
 
@@ -18,6 +19,11 @@ export function parse(hash: string): Route {
 
 export function href(matterId?: string, tab?: Tab): string {
   return matterId ? `#/matters/${encodeURIComponent(matterId)}/${tab ?? 'brief'}` : '#/';
+}
+
+/** The redaction editor for one document. */
+export function redactHref(matterId: string, docId: string): string {
+  return `${href(matterId, 'redact')}?doc=${encodeURIComponent(docId)}`;
 }
 
 export function useRoute(): Route {

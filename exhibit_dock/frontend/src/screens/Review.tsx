@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarClock, FileSearch, Paperclip, ShieldAlert, Users } from 'lucide-react';
+import { CalendarClock, FileSearch, MailPlus, Paperclip, ShieldAlert, SquareDashed, Users } from 'lucide-react';
 import { EmptyState, LoadingRegion, StatusPill, TextField } from '@ux-kit/react';
 import { api } from '../api';
 import type { Decision, DocSummary, Matter } from '../api';
 import { DocumentDrawer } from '../components/DocumentDrawer';
 import { ErrorNote, PageHeader, TableSkeleton } from '../components/Page';
-import { DECISIONS, HINT_LABELS, decisionMeta } from '../format';
+import { DECISIONS, HINT_LABELS, decisionMeta, plural } from '../format';
 
 type Flag = 'privileged' | 'sensitive' | 'issue' | 'drift';
 const FLAGS: { value: Flag; label: string }[] = [
@@ -187,7 +187,21 @@ export function Review({ matter }: { matter: Matter }) {
                             </div>
                           </td>
                           <td>
-                            <StatusPill family={meta.family} label={meta.label} />
+                            <div className="ed-flags">
+                              <StatusPill family={meta.family} label={meta.label} />
+                              {doc.redactions ? (
+                                <span className="ed-flag" title="Redaction boxes drawn">
+                                  <SquareDashed aria-hidden="true" />
+                                  {plural(doc.redactions, 'redaction')}
+                                </span>
+                              ) : null}
+                              {doc.new_since_decision ? (
+                                <span className="ed-flag ed-flag--attention" title="The decision was made before these messages arrived">
+                                  <MailPlus aria-hidden="true" />
+                                  {plural(doc.new_since_decision, 'new message')} since the decision
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                         </tr>
                       );

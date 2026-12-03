@@ -18,8 +18,12 @@ handoff_<date>/
 handoff_<date>_PRIVILEGED/          privileged documents, kept apart, downloaded on request
 ```
 
-It does **not** stamp Bates numbers (your counsel's software does that after their own
-privilege review) and never highlights, crops or annotates a page. Every email shows its
+The handoff folder carries **no** Bates numbers (counsel stamps them after their own
+privilege review) and never highlights, crops or annotates a page. When counsel is ready
+to produce, the optional **Production** step builds the volume a receiving party loads:
+Bates numbers on every page, Concordance `.dat` / Opticon `.opt` load files, page images
+and text, parent and attachment families, redactions burned in, and a check run that
+verifies the volume independently. Every email shows its
 full date, exact time with time zone, and full addresses; a thread is one document, and a
 message found in two mailboxes appears once.
 
@@ -27,10 +31,29 @@ Exhibit Dock is a tool, not legal advice. Your lawyer decides what is produced.
 
 ## Install
 
-1. Download `Exhibit-Dock.dmg` from the latest release and drag **Exhibit Dock** to
-   Applications.
-2. The app is not signed with an Apple Developer ID yet: the first time, right-click it,
-   choose **Open**, then **Open** again.
+Exhibit Dock runs on Apple silicon Macs (M1 or later).
+
+1. Download `Exhibit-Dock.dmg` from the
+   [latest release](../../releases/latest), open it, and drag **Exhibit Dock** to
+   **Applications**.
+2. Open **Exhibit Dock** from Applications. The first time, macOS says *"Apple can't check
+   app for malicious software"* (or *"cannot be opened"*), because the app is not yet
+   signed and notarized with an Apple Developer ID. Click **Done** (not *Move to Trash*).
+3. Choose Apple menu  > **System Settings** > **Privacy & Security**, scroll down to
+   **Security**, and next to *"Exhibit Dock" was blocked to protect your Mac*, click
+   **Open Anyway**. The button is there for about an hour after step 2.
+4. Click **Open Anyway** again and enter your login password. From then on it opens
+   with a double-click like any other app.
+
+Prefer Terminal? After dragging it to Applications, this one command clears the download
+flag instead of steps 2 to 4:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Exhibit Dock.app"
+```
+
+Only do either for a copy you downloaded from this repository's Releases page. You can
+also [build it yourself](#build-from-source) from the source.
 
 Everything stays on your Mac, in `~/Library/Application Support/Exhibit Dock/`. The app
 listens on `127.0.0.1` only.

@@ -7,6 +7,8 @@ with its owner, so another person's matter answers 404. Every write also needs t
 """
 
 import dataclasses
+import json
+import re
 import shutil
 import threading
 import time
@@ -23,10 +25,15 @@ from exhibit_dock.backend import demo_mailbox
 from exhibit_dock.backend import documents as documents_module
 from exhibit_dock.backend import door_auth
 from exhibit_dock.backend import export
+from exhibit_dock.backend import audit_chain
 from exhibit_dock.backend import gmail_client
+from exhibit_dock.backend import imaging
+from exhibit_dock.backend import production
+from exhibit_dock.backend import redaction
 from exhibit_dock.backend import render
 from exhibit_dock.backend import sealing
 from exhibit_dock.backend import store
+from exhibit_dock.backend import synthetic_mailbox
 
 MailboxFactory = typing.Callable[[dict], gmail_client.Mailbox]
 User = typing.Annotated[str, fastapi.Depends(door_auth.current_user)]
@@ -57,6 +64,11 @@ class Deps:
         secret = sealing.open_sealed(account["id"], account["sealed_secret"])
         if account["kind"] == "demo":
             return demo_mailbox.DemoMailbox(secret)
+        if account["kind"] == "synthetic":
+            spec = json.loads(secret)
+            return synthetic_mailbox.SyntheticMailbox(
+                spec["custodian"], int(spec["seed"]), spec["size"]
+            )
         client = config.google_client()
         if client is None:
             raise gmail_client.GmailError(
@@ -100,7 +112,9 @@ def _document(
     raise fastapi.HTTPException(404, "That document is not in this matter.")
 
 
-def _summary(document: documents_module.Document, zone: str) -> dict:
+def _summary(
+    document: documents_module.Document, zone: str, redactions: int = 0
+) -> dict:
     kinds = sorted({h.kind for h in document.hints})
     return {
         "id": document.id,
@@ -115,6 +129,7 @@ def _summary(document: documents_module.Document, zone: str) -> dict:
         "custodians": document.custodians,
         "decision": document.decision,
         "new_since_decision": document.new_since_decision,
+        "redactions": redactions,
         "title": document.title,
         "note": document.note,
         "hint_kinds": kinds,
@@ -124,8 +139,10 @@ def _summary(document: documents_module.Document, zone: str) -> dict:
     }
 
 
-def _detail(document: documents_module.Document, zone: str) -> dict:
-    out = _summary(document, zone)
+def _detail(
+    document: documents_module.Document, zone: str, redactions: int = 0
+) -> dict:
+    out = _summary(document, zone, redactions)
     out["items"] = [
         {
             "from": m.parsed.sender,
@@ -179,6 +196,9 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
             "redirect_uri": f"{config.public_origin()}/api/oauth/callback",
             "demo_custodians": list(demo_mailbox.DEMO_CUSTODIANS),
             "decisions": list(documents_module.DECISIONS),
+            "redaction_reasons": list(redaction.REASONS),
+            "synthetic_custodians": list(synthetic_mailbox.CUSTODIANS),
+            "synthetic_sizes": list(synthetic_mailbox.SIZES),
         }
 
     @router.get("/whoami")
@@ -261,6 +281,48 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
             matter_id,
             "account_connected",
             {"custodian": custodian, "address": account["address"], "kind": "demo"},
+        )
+        return _account_view({**account, "sealed_secret": sealed})
+
+    @router.post("/matters/{matter_id}/accounts/synthetic")
+    def add_synthetic(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        """A generated mailbox of invented people: the same seed gives the same bytes,
+        so a production built from it can be rebuilt and compared hash for hash."""
+        _matter(matter_id, user)
+        key = str(body.get("custodian", ""))
+        size = str(body.get("size", "small"))
+        if (
+            key not in synthetic_mailbox.CUSTODIANS
+            or size not in synthetic_mailbox.SIZES
+        ):
+            raise fastapi.HTTPException(400, "Pick a synthetic mailbox and a size.")
+        try:
+            seed = int(body.get("seed", 7))
+        except (TypeError, ValueError) as error:
+            raise fastapi.HTTPException(400, "The seed is a whole number.") from error
+        if not 0 <= seed < 2**31:
+            raise fastapi.HTTPException(400, "The seed is a whole number.")
+        mailbox = synthetic_mailbox.SyntheticMailbox(key, seed, size)
+        custodian = str(body.get("custodian_name") or key.title()).strip()
+        account = store.add_account(
+            matter_id, custodian, mailbox.address(), "synthetic", ""
+        )
+        sealed = sealing.seal(
+            account["id"], json.dumps({"custodian": key, "seed": seed, "size": size})
+        )
+        _set_secret(matter_id, account["id"], sealed)
+        store.audit(
+            matter_id,
+            "account_connected",
+            {
+                "custodian": custodian,
+                "address": account["address"],
+                "kind": "synthetic",
+                "seed": seed,
+                "size": size,
+            },
         )
         return _account_view({**account, "sealed_secret": sealed})
 
@@ -397,12 +459,14 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
     def list_documents(matter_id: str, user: User) -> list[dict]:
         matter, docs = _documents(matter_id, user)
         zone = _brief(matter).time_zone
-        return [_summary(d, zone) for d in docs]
+        boxes = store.redactions(matter_id)
+        return [_summary(d, zone, len(boxes.get(d.id, []))) for d in docs]
 
     @router.get("/matters/{matter_id}/documents/{doc_id}")
     def get_document(matter_id: str, doc_id: str, user: User) -> dict:
         matter, document = _document(matter_id, doc_id, user)
-        return _detail(document, _brief(matter).time_zone)
+        boxes = store.redactions(matter_id).get(doc_id, [])
+        return _detail(document, _brief(matter).time_zone, len(boxes))
 
     @router.put("/matters/{matter_id}/documents/{doc_id}/decision")
     def decide(
@@ -439,6 +503,242 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
                 "Cache-Control": "no-store",
             },
         )
+
+    # -- redaction -----------------------------------------------------------
+
+    def _parts(
+        matter_id: str, doc_id: str, user: str
+    ) -> tuple[dict, documents_module.Document, list[production.Part]]:
+        matter, document = _document(matter_id, doc_id, user)
+        parts = production.family_parts(
+            document,
+            _brief(matter).time_zone,
+            lambda rel: collect.read_native(matter_id, rel),
+        )
+        return matter, document, parts
+
+    @router.get("/matters/{matter_id}/documents/{doc_id}/parts")
+    def parts(matter_id: str, doc_id: str, user: User) -> list[dict]:
+        _, _, found = _parts(matter_id, doc_id, user)
+        return [
+            {
+                "index": part.index,
+                "kind": "email" if part.is_parent else "attachment",
+                "filename": part.filename,
+                "pages": [
+                    {"width": w, "height": h} for w, h in imaging.page_sizes(part.pdf)
+                ],
+            }
+            for part in found
+        ]
+
+    @router.get("/matters/{matter_id}/documents/{doc_id}/parts/{index}.pdf")
+    def part_pdf(
+        matter_id: str, doc_id: str, index: int, user: User
+    ) -> responses.Response:
+        """The rendering redaction boxes are drawn on (unstamped, unredacted)."""
+        _, _, found = _parts(matter_id, doc_id, user)
+        if not 0 <= index < len(found):
+            raise fastapi.HTTPException(404, "That part is not in this document.")
+        return responses.Response(
+            found[index].pdf,
+            media_type="application/pdf",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get(
+        "/matters/{matter_id}/documents/{doc_id}/parts/{index}/pages/{page}.png"
+    )
+    def page_image(
+        matter_id: str, doc_id: str, index: int, page: int, user: User
+    ) -> responses.Response:
+        _, _, found = _parts(matter_id, doc_id, user)
+        if not 0 <= index < len(found):
+            raise fastapi.HTTPException(404, "That part is not in this document.")
+        if not 0 <= page < len(imaging.page_sizes(found[index].pdf)):
+            raise fastapi.HTTPException(404, "That page is not in this part.")
+        return responses.Response(
+            imaging.page_png(found[index].pdf, page),
+            media_type="image/png",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/matters/{matter_id}/documents/{doc_id}/redactions")
+    def get_redactions(matter_id: str, doc_id: str, user: User) -> dict:
+        _document(matter_id, doc_id, user)
+        boxes = store.redactions(matter_id).get(doc_id, [])
+        return {"boxes": [_box_view(b) for b in boxes]}
+
+    @router.put("/matters/{matter_id}/documents/{doc_id}/redactions")
+    def put_redactions(
+        matter_id: str,
+        doc_id: str,
+        body: typing.Annotated[dict, fastapi.Body()],
+        user: User,
+    ) -> dict:
+        _, document, found = _parts(matter_id, doc_id, user)
+        raw = body.get("boxes")
+        if not isinstance(raw, list) or len(raw) > 2000:
+            raise fastapi.HTTPException(400, "Send the redaction boxes as a list.")
+        boxes = [_valid_box(item, found) for item in raw]
+        store.set_redactions(matter_id, doc_id, boxes)
+        store.audit(
+            matter_id,
+            "redactions_saved",
+            {
+                "document": f"{document.file_stem}.pdf",
+                "boxes": len(boxes),
+                "reasons": sorted({b["reason"] for b in boxes}),
+            },
+        )
+        return {"boxes": [_box_view(b) for b in boxes]}
+
+    # -- production ------------------------------------------------------------
+
+    @router.get("/matters/{matter_id}/productions/next")
+    def next_production(matter_id: str, user: User) -> dict:
+        matter = _matter(matter_id, user)
+        earlier = store.list_productions(matter_id)
+        if earlier:
+            last = earlier[-1]
+            prefix = last["prefix"]
+            padding = int(last["summary"].get("padding", 7))
+            designation = last["summary"].get("designation", "")
+        else:
+            letters = re.sub(r"[^A-Z]", "", matter["name"].upper())
+            prefix, padding, designation = (letters[:4] or "PROD"), 7, "CONFIDENTIAL"
+        start = 1 + max(
+            (p["end_number"] for p in earlier if p["prefix"] == prefix), default=0
+        )
+        return {
+            "prefix": prefix,
+            "start": start,
+            "padding": padding,
+            "volume": f"{prefix}_PROD{len(earlier) + 1:03d}",
+            "designation": designation,
+        }
+
+    @router.post("/matters/{matter_id}/productions")
+    def create_production(
+        matter_id: str, body: typing.Annotated[dict, fastapi.Body()], user: User
+    ) -> dict:
+        matter, docs = _documents(matter_id, user)
+        try:
+            settings = production.Settings(
+                prefix=str(body.get("prefix", "")).strip().upper(),
+                start=int(body.get("start", 0)),
+                padding=int(body.get("padding", 7)),
+                volume=str(body.get("volume", "")).strip(),
+                designation=str(body.get("designation", "")).strip(),
+            )
+            production.check_settings(settings)
+        except (TypeError, ValueError) as error:
+            raise fastapi.HTTPException(
+                409, str(error) or "Check the settings."
+            ) from error
+        earlier = store.list_productions(matter_id)
+        if any(p["volume"] == settings.volume for p in earlier):
+            raise fastapi.HTTPException(
+                409, f"A volume named {settings.volume} already exists."
+            )
+        used = max(
+            (p["end_number"] for p in earlier if p["prefix"] == settings.prefix),
+            default=0,
+        )
+        if settings.start <= used:
+            raise fastapi.HTTPException(
+                409,
+                f"{settings.label(settings.start)} was already produced. "
+                f"Start at {settings.label(used + 1)} or later.",
+            )
+        root = config.private_dir(config.packets_dir() / matter_id / "productions")
+        store.audit(
+            matter_id,
+            "production_requested",
+            {**dataclasses.asdict(settings), "by": user},
+        )
+        try:
+            summary = production.build(
+                root,
+                docs,
+                settings,
+                _brief(matter).time_zone,
+                lambda rel: collect.read_native(matter_id, rel),
+                store.redactions(matter_id),
+                store.audit_trail(matter_id),
+            )
+        except (production.ProductionError, export.IntegrityError) as error:
+            store.audit(matter_id, "production_refused", {"reason": str(error)})
+            raise fastapi.HTTPException(409, str(error)) from error
+        folder = root / settings.volume
+        try:
+            sealed = sealing.seal_bytes(matter_id, production.archive(folder))
+            (root / f"{settings.volume}.zip.sealed").write_bytes(sealed)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        row = store.add_production(
+            matter_id,
+            settings.volume,
+            settings.prefix,
+            summary["begin_number"],
+            summary["end_number"],
+            summary,
+        )
+        store.audit(
+            matter_id,
+            "production_built",
+            {
+                "volume": settings.volume,
+                "range": f"{summary['begin_bates']}-{summary['end_bates']}",
+                "documents": summary["documents"],
+                "pages": summary["pages"],
+                "redacted_pages": summary["redacted_pages"],
+                "manifest_sha256": summary["manifest_sha256"],
+                "checks_passed": all(c["passed"] for c in summary["checks"]),
+            },
+        )
+        return _production_view(row)
+
+    @router.get("/matters/{matter_id}/productions")
+    def list_productions(matter_id: str, user: User) -> list[dict]:
+        _matter(matter_id, user)
+        return [_production_view(p) for p in store.list_productions(matter_id)]
+
+    @router.get("/matters/{matter_id}/productions/{production_id}/download")
+    def download_production(
+        matter_id: str, production_id: str, user: User
+    ) -> responses.Response:
+        _matter(matter_id, user)
+        row = store.get_production(matter_id, production_id)
+        if row is None:
+            raise fastapi.HTTPException(404, "That production does not exist.")
+        sealed = (
+            config.packets_dir()
+            / matter_id
+            / "productions"
+            / f"{row['volume']}.zip.sealed"
+        )
+        if not sealed.is_file():
+            raise fastapi.HTTPException(410, "That production has been removed.")
+        data = sealing.open_bytes(matter_id, sealed.read_bytes())
+        store.audit(
+            matter_id, "production_downloaded", {"volume": row["volume"], "by": user}
+        )
+        return responses.Response(
+            data,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{row["volume"]}.zip"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.get("/matters/{matter_id}/audit/verify")
+    def verify_audit(matter_id: str, user: User) -> dict:
+        _matter(matter_id, user)
+        entries = store.audit_trail(matter_id)
+        broken = audit_chain.first_broken(entries)
+        return {"ok": broken is None, "entries": len(entries), "first_bad_seq": broken}
 
     # -- export --------------------------------------------------------------
 
@@ -553,6 +853,67 @@ def build_router(deps: Deps) -> fastapi.APIRouter:
         return store.audit_log(matter_id)
 
     return router
+
+
+_BOX_FIELDS = ("x0", "y0", "x1", "y1")
+
+
+def _box_view(box: dict) -> dict:
+    return {key: box[key] for key in ("part", "page", *_BOX_FIELDS, "reason")}
+
+
+def _valid_box(item: object, parts: list[production.Part]) -> dict:
+    """One redaction box, checked against the page it is drawn on."""
+    if not isinstance(item, dict):
+        raise fastapi.HTTPException(400, "Each redaction is a box.")
+    try:
+        index, page = int(item["part"]), int(item["page"])
+        x0, y0, x1, y1 = (float(item[k]) for k in _BOX_FIELDS)
+    except (KeyError, TypeError, ValueError) as error:
+        raise fastapi.HTTPException(
+            400, "A redaction box is missing a position."
+        ) from error
+    reason = str(item.get("reason", "")).strip()
+    if not reason or len(reason) > 80:
+        raise fastapi.HTTPException(400, "Give every redaction a reason.")
+    if not 0 <= index < len(parts):
+        raise fastapi.HTTPException(
+            400, "A redaction is on a part that does not exist."
+        )
+    sizes = imaging.page_sizes(parts[index].pdf)
+    if not 0 <= page < len(sizes):
+        raise fastapi.HTTPException(
+            400, "A redaction is on a page that does not exist."
+        )
+    width, height = sizes[page]
+    if not (0 <= x0 < x1 <= width + 0.5 and 0 <= y0 < y1 <= height + 0.5):
+        raise fastapi.HTTPException(400, "A redaction box is outside its page.")
+    if (x1 - x0) < 2 or (y1 - y0) < 2:
+        raise fastapi.HTTPException(400, "A redaction box is too small to see.")
+    return {
+        "part": index,
+        "page": page,
+        "x0": round(x0, 2),
+        "y0": round(y0, 2),
+        "x1": round(x1, 2),
+        "y1": round(y1, 2),
+        "reason": reason,
+        # The rendering the box was drawn on: a different one at production is refused.
+        "render_sha256": production.part_sha256(parts[index]),
+    }
+
+
+def _production_view(row: dict) -> dict:
+    summary = row["summary"]
+    return {
+        "id": row["id"],
+        "volume": row["volume"],
+        "prefix": row["prefix"],
+        "begin_bates": summary["begin_bates"],
+        "end_bates": summary["end_bates"],
+        "built_ms": row["built_ms"],
+        "summary": summary,
+    }
 
 
 def _set_secret(matter_id: str, account_id: str, sealed: str) -> None:

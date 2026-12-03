@@ -9,6 +9,8 @@ import type { Me } from '../App';
 import { Activity } from './Activity';
 import { BriefScreen } from './Brief';
 import { ExportScreen } from './Export';
+import { ProductionScreen } from './Production';
+import { RedactScreen } from './Redact';
 import { Review } from './Review';
 import { Sources } from './Sources';
 
@@ -54,6 +56,15 @@ export function MatterWorkspace({
     body = <Review matter={matter} />;
   } else if (route.tab === 'export') {
     body = <ExportScreen matter={matter} />;
+  } else if (route.tab === 'production') {
+    body = <ProductionScreen matter={matter} />;
+  } else if (route.tab === 'redact') {
+    const docId = route.query.get('doc');
+    body = docId ? (
+      <RedactScreen key={docId} matter={matter} config={config} docId={docId} />
+    ) : (
+      <ErrorNote message="Choose a document to redact from Review." />
+    );
   } else {
     body = <Activity matter={matter} />;
   }

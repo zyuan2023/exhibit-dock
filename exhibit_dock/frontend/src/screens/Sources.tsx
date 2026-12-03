@@ -43,6 +43,13 @@ export function Sources({
   const [custodian, setCustodian] = useState('');
   const [demoBox, setDemoBox] = useState('avery');
   const [demoName, setDemoName] = useState('');
+  const [synthBox, setSynthBox] = useState('');
+  const [synthSize, setSynthSize] = useState('');
+  const [synthSeed, setSynthSeed] = useState('7');
+  const synthCustodians = config?.synthetic_custodians ?? [];
+  const synthSizes = config?.synthetic_sizes ?? [];
+  const seedValue = Number(synthSeed);
+  const seedOk = synthSeed.trim() !== '' && Number.isInteger(seedValue) && seedValue >= 0;
   const [busy, setBusy] = useState('');
 
   const reload = useCallback(() => {
@@ -116,7 +123,7 @@ export function Sources({
         </p>
       ) : null}
 
-      <div className="ed-grid-2">
+      <div className="ed-source-grid">
         <section className="ux-card ed-section">
           <h2>Connect a Gmail account</h2>
           {config?.shared && !config.google_ready ? (
@@ -191,6 +198,53 @@ export function Sources({
             </div>
           </form>
         </section>
+
+        {synthCustodians.length && synthSizes.length ? (
+          <section className="ux-card ed-section">
+            <h2>Synthetic mailbox</h2>
+            <p className="ed-muted">Generated test data of invented people. The same seed gives the same messages, byte for byte.</p>
+            <form
+              className="ed-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!seedOk) return;
+                void act('synthetic', () => api.addSynthetic(matter.id, synthBox || synthCustodians[0], seedValue, synthSize || synthSizes[0]));
+              }}
+            >
+              <div className="ed-grid-2">
+                <SelectField label="Custodian" value={synthBox || synthCustodians[0]} onChange={(e) => setSynthBox(e.target.value)}>
+                  {synthCustodians.map((box) => (
+                    <option key={box} value={box}>
+                      {box[0].toUpperCase() + box.slice(1)}
+                    </option>
+                  ))}
+                </SelectField>
+                <SelectField label="Size" value={synthSize || synthSizes[0]} onChange={(e) => setSynthSize(e.target.value)}>
+                  {synthSizes.map((size) => (
+                    <option key={size} value={size}>
+                      {size[0].toUpperCase() + size.slice(1)}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+              <TextField
+                label="Seed"
+                type="number"
+                min={0}
+                step={1}
+                required
+                value={synthSeed}
+                error={seedOk ? undefined : 'The seed is a whole number, 0 or more.'}
+                onChange={(e) => setSynthSeed(e.target.value)}
+              />
+              <div>
+                <Button type="submit" pending={busy === 'synthetic'} disabled={!seedOk}>
+                  Add synthetic mailbox
+                </Button>
+              </div>
+            </form>
+          </section>
+        ) : null}
       </div>
 
       <section className="ed-section-flat">
@@ -218,6 +272,7 @@ export function Sources({
                       <td>
                         {account.address}
                         {account.kind === 'demo' ? <span className="ed-muted"> (demo)</span> : null}
+                        {account.kind === 'synthetic' ? <span className="ed-muted"> (synthetic)</span> : null}
                       </td>
                       <td>
                         <StatusPill family={account.connected ? 'positive' : 'neutral'} label={account.connected ? 'Connected' : 'Disconnected'} />

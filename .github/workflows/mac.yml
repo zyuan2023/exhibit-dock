@@ -52,4 +52,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/Exhibit-Dock.dmg \
             --title "Exhibit Dock $GITHUB_REF_NAME" \
-            --notes "Unsigned build: right-click the app and choose Open the first time."
+            --notes-file mac/release_notes.md

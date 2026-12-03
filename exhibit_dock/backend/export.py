@@ -113,6 +113,11 @@ def _ext(filename: str, content_type: str) -> str:
     return ".bin" if "/" not in content_type else "." + content_type.split("/")[1][:8]
 
 
+def file_extension(filename: str, content_type: str) -> str:
+    """The native's extension: its own when sane, else one from its content type."""
+    return _ext(filename, content_type)
+
+
 def _write(path: pathlib.Path, data: bytes, read_only: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_bytes(data)
@@ -358,6 +363,11 @@ def _append(sheet, values: list) -> None:  # noqa: ANN001
             cell.data_type = "s"
             if _looks_like_formula(cell.value):
                 cell.quotePrefix = True
+
+
+def append_row(sheet, values: list) -> None:  # noqa: ANN001
+    """``_append`` for other modules' workbooks: every text cell stored as text."""
+    _append(sheet, values)
 
 
 def _index_workbook(

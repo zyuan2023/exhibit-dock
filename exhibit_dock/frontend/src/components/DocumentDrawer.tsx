@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, FileText, Paperclip } from 'lucide-react';
+import { ExternalLink, FileText, Paperclip, SquareDashed } from 'lucide-react';
 import { Button, Dialog, PanelSkeleton, TextareaField, TextField } from '@ux-kit/react';
 import { api } from '../api';
 import type { Decision, DocDetail, DocSummary } from '../api';
-import { DECISIONS, HINT_LABELS, bytes } from '../format';
+import { DECISIONS, HINT_LABELS, bytes, plural } from '../format';
+import { redactHref } from '../router';
 import { ErrorNote } from './Page';
 
 const CHOICES = DECISIONS.filter((d) => d.value !== 'unreviewed');
@@ -101,6 +102,24 @@ export function DocumentDrawer({
               Open the Bates-ready PDF
             </a>
           </p>
+          {doc.new_since_decision ? (
+            <p className="ed-confirm" role="status">
+              {plural(doc.new_since_decision, 'new message')} arrived since the decision. Review the thread and decide it again.
+            </p>
+          ) : null}
+          <div className="ed-redact-cta" data-emphasis={decision === 'redact' || undefined}>
+            <span className="ed-small">
+              {doc.redactions
+                ? `${plural(doc.redactions, 'redaction box')} drawn.`
+                : decision === 'redact'
+                  ? 'Needs redaction: draw the boxes before it can be produced.'
+                  : 'No redactions drawn.'}
+            </span>
+            <a className={`ux-btn ux-btn--sm${decision === 'redact' ? ' ux-btn--primary' : ''}`} href={redactHref(matterId, doc.id)}>
+              <SquareDashed aria-hidden="true" />
+              {doc.redactions ? 'Edit redactions' : 'Redact'}
+            </a>
+          </div>
 
           <fieldset className="ed-decision">
             <legend>Decision</legend>

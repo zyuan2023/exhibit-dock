@@ -38,6 +38,9 @@ from exhibit_dock.backend import documents as documents_module
 from exhibit_dock.backend import mime_parse
 
 PAGE = pagesizes.LETTER
+# Only neutral greys on rendered emails: a production images a page without colour as
+# black-and-white G4 TIFF (``imaging.page_images``); a tinted rule would make every
+# email page a colour JPEG.
 SIDE_MARGIN = 0.75 * units.inch
 TOP_MARGIN = 0.75 * units.inch
 BOTTOM_CLEAR = 1.0 * units.inch  # reserved for the firm's Bates stamp and designation
@@ -126,7 +129,7 @@ def _styles() -> dict[str, styles.ParagraphStyle]:
             fontName=f.regular,
             fontSize=8,
             leading=11,
-            textColor=colors.HexColor("#4A5078"),
+            textColor=colors.HexColor("#555555"),
         ),
     }
 
@@ -214,7 +217,7 @@ def _header_table(
         tables.TableStyle(
             [
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.HexColor("#131B3F")),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.HexColor("#222222")),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
                 ("TOPPADDING", (0, 0), (-1, -1), 2),
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -263,7 +266,7 @@ def render_document(document: documents_module.Document, zone: str) -> Rendered:
             story.append(flowables.Spacer(1, 10))
             story.append(
                 flowables.HRFlowable(
-                    width="100%", thickness=1.2, color=colors.HexColor("#1D2C69")
+                    width="100%", thickness=1.2, color=colors.HexColor("#333333")
                 )
             )
             story.append(flowables.Spacer(1, 8))

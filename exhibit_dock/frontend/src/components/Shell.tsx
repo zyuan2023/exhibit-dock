@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { Activity, FileSearch, FolderOutput, Inbox, LogOut, NotebookPen, Scale } from 'lucide-react';
+import { Activity, FileSearch, FolderOutput, Inbox, LogOut, NotebookPen, Scale, Stamp } from 'lucide-react';
 import { api } from '../api';
 import type { Me } from '../App';
 import { href } from '../router';
@@ -11,6 +11,7 @@ const NAV: { tab: Tab; label: string; icon: ReactNode }[] = [
   { tab: 'sources', label: 'Mailboxes', icon: <Inbox aria-hidden="true" /> },
   { tab: 'review', label: 'Review', icon: <FileSearch aria-hidden="true" /> },
   { tab: 'export', label: 'Handoff folder', icon: <FolderOutput aria-hidden="true" /> },
+  { tab: 'production', label: 'Production', icon: <Stamp aria-hidden="true" /> },
   { tab: 'activity', label: 'Activity', icon: <Activity aria-hidden="true" /> },
 ];
 
@@ -59,7 +60,7 @@ export function Shell({ matterId, matterName, tab, me, children }: ShellProps) {
                   key={item.tab}
                   className="ed-rail__link"
                   href={href(matterId, item.tab)}
-                  aria-current={item.tab === tab ? 'page' : undefined}
+                  aria-current={item.tab === tab || (tab === 'redact' && item.tab === 'review') ? 'page' : undefined}
                 >
                   {item.icon}
                   {item.label}
