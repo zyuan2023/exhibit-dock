@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      EXHIBIT_DOCK_PDF_FONT_DIR: ${{ github.workspace }}/fonts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: exhibit_dock/frontend/package-lock.json
+      - name: Backend tests
+        run: |
+          pip install -r requirements.txt pytest
+          python -m pytest -q exhibit_dock/tests
+      - name: Frontend typecheck, tests and build
+        working-directory: exhibit_dock/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
