@@ -1,6 +1,6 @@
 name: Mac app
 
-# Builds "Exhibit Dock.app" and Exhibit-Dock.dmg on a GitHub macOS runner (Apple silicon).
+# Builds "Exhibit Dock.app" and Exhibit-Dock.dmg on GitHub's current macOS runner (Apple silicon).
 # Run it by hand (Actions > Mac app > Run workflow) for a downloadable artifact, or push a
 # version tag (v0.1.0) to attach the .dmg to a GitHub release.
 
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
