@@ -110,7 +110,8 @@ class Bridge:
 def main() -> None:
     import webview
 
-    port = _free_port()
+    # A fixed port only for the build's launch test; normally a free one.
+    port = int(os.environ.get("EXHIBIT_DOCK_APP_PORT", "0")) or _free_port()
     _configure(port)
     url = f"http://127.0.0.1:{port}"
     threading.Thread(target=_serve, args=(port,), name="server", daemon=True).start()

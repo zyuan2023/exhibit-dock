@@ -25,10 +25,22 @@ jobs:
           node-version: "20"
       - name: Build the app and the disk image
         run: mac/build_mac.sh
-      - name: Check the app starts
+      - name: Check the built app starts and serves its pages
         run: |
-          test -x "dist/Exhibit Dock.app/Contents/MacOS/Exhibit Dock"
           test -s dist/Exhibit-Dock.dmg
+          EXHIBIT_DOCK_APP_PORT=8765 "dist/Exhibit Dock.app/Contents/MacOS/Exhibit Dock" > app.log 2>&1 &
+          app=$!
+          up=0
+          for i in $(seq 90); do
+            if curl -sf http://127.0.0.1:8765/api/config -o config.json; then up=1; break; fi
+            sleep 1
+          done
+          ok=0
+          if [ "$up" = 1 ] && grep -q '"shared":false' config.json \
+             && curl -sf http://127.0.0.1:8765/ | grep -qi '<div id="root"'; then ok=1; fi
+          kill "$app" 2>/dev/null || true
+          cat app.log
+          test "$ok" = 1
       - uses: actions/upload-artifact@v4
         with:
           name: Exhibit-Dock-dmg
